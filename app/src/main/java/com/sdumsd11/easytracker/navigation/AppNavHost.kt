@@ -227,6 +227,12 @@ fun AppNavHost(
                     myId,
                 )
                 val promptSeen by groupsVm.notificationPromptSeen.collectAsState()
+                val invitesState by groupsVm.invites.collectAsState()
+                val inviteRespondResult by groupsVm.inviteRespondResult.collectAsState()
+                // Clear the stale Success so an accept/decline never replays.
+                if (inviteRespondResult is RequestStatus.Success) {
+                    LaunchedEffect(inviteRespondResult) { groupsVm.clearInviteRespondResult() }
+                }
                 GroupsOverviewScreen(
                     onGroupClick = { navController.navigate(Routes.groupDetail(it)) },
                     onCreateGroup = { navController.navigate(Routes.CreateGroup) },
@@ -238,6 +244,15 @@ fun AppNavHost(
                     onRetry = groupsVm::retry,
                     onRefresh = groupsVm::refresh,
                     hasLoaded = groupsLoaded,
+                    // Pending invites render above the Joined/Settled tabs (never the Free slice).
+                    invites = (invitesState as? RequestStatus.Success)?.data.orEmpty()
+                        .map { GroupSummary(it.id, it.name, 0L) },
+                    onAcceptInvite = { groupsVm.respondToInvite(it, true) },
+                    onDeclineInvite = { groupsVm.respondToInvite(it, false) },
+                    inviteError = (inviteRespondResult as? RequestStatus.Failed)?.message
+                        ?: (invitesState as? RequestStatus.Failed)?.message,
+                    inviteBusy = inviteRespondResult is RequestStatus.Pending
+                        || invitesState is RequestStatus.Pending,
                     // First Groups paint after login: one-shot inline rationale card.
                     topBanner = {
                         NotificationPermissionPrompt(
@@ -292,6 +307,9 @@ fun AppNavHost(
                 val groupHistory by detailVm.history.collectAsState()
                 val groupProgress by detailVm.debtProgress.collectAsState()
                 val historyLoaded by detailVm.refreshedOnce.collectAsState()
+                val leaveResult by detailVm.leaveResult.collectAsState()
+                val transferResult by detailVm.transferResult.collectAsState()
+                val deleteResult by detailVm.deleteResult.collectAsState()
                 // Debts render display names (members flow short-id fallback); unknown ids
                 // fall back to short-id here too — never a full UUID as the primary line.
                 val nameById = members.associate { it.id to it.name }
@@ -328,7 +346,25 @@ fun AppNavHost(
                     historyError = (groupHistory as? RequestStatus.Failed)?.message
                         ?: detailRefreshError,
                     historyHasLoaded = historyLoaded,
+                    // Non-owner leave + owner transfer/delete (screens stay stateless).
+                    onLeave = detailVm::leaveGroup,
+                    leaveResult = leaveResult,
+                    onDismissLeave = detailVm::clearLeaveResult,
+                    onTransfer = detailVm::transferOwnership,
+                    transferResult = transferResult,
+                    onDismissTransfer = detailVm::clearTransferResult,
+                    onDelete = detailVm::deleteGroup,
+                    deleteResult = deleteResult,
+                    onDismissDelete = detailVm::clearDeleteResult,
                 )
+                // Leave/delete success leaves this route: the group is gone for this user.
+                LaunchedEffect(leaveResult, deleteResult) {
+                    if (leaveResult is RequestStatus.Success || deleteResult is RequestStatus.Success) {
+                        navController.navigate(Routes.groups()) {
+                            popUpTo(Routes.GroupDetail) { inclusive = true }
+                        }
+                    }
+                }
             }
             composable(
                 Routes.EditGroup,

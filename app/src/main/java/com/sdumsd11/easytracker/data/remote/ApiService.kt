@@ -40,6 +40,9 @@ interface ApiService {
     @POST("groups/{id}/members")
     suspend fun addMember(@Path("id") id: String, @Body body: AddMemberRequest): Response<GroupDto>
 
+    @POST("groups/{id}/transfer")
+    suspend fun transferOwnership(@Path("id") id: String, @Body body: TransferRequest): Response<GroupDto>
+
     @DELETE("groups/{id}/members/{userId}")
     suspend fun removeMember(@Path("id") id: String, @Path("userId") userId: String): Response<Unit>
 

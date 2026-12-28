@@ -23,6 +23,9 @@ import kotlinx.coroutines.flow.update
  * Test fake: permissive by design — [addMember] accepts any id without backend
  * validation. The real [ApiGroupRepository] validates via POST /groups/:id/members
  * (404 "user not found" for unknown emails propagates verbatim, no masking).
+ * Invite lifecycle mirrors the backend: creates/invites land as PENDING
+ * (owner ACCEPTED), [respondToInvite] flips PENDING→ACCEPTED/DECLINED,
+ * [removeMember] drops the row (incl. invite entry) entirely.
  */
 class FakeGroupRepository(
     scope: CoroutineScope,
@@ -59,12 +62,14 @@ class FakeGroupRepository(
         memberIds: List<UserId>,
     ): RequestStatus<Group> {
         if (name.isBlank()) return RequestStatus.Failed("Group name must not be blank")
+        val others = (memberIds - ownerId).distinct()
         val group = Group(
             id = UUID.randomUUID().toString(),
             name = name.trim(),
             description = description,
             ownerId = ownerId,
-            memberIds = (memberIds + ownerId).distinct(),
+            memberIds = listOf(ownerId),
+            invites = mapOf(ownerId to InviteStatus.ACCEPTED) + others.associateWith { InviteStatus.PENDING },
         )
         groups.update { it + (group.id to group) }
         queue.enqueue("create-group:${group.id}") { sync.sync() }
@@ -74,24 +79,39 @@ class FakeGroupRepository(
     override suspend fun addMember(groupId: GroupId, userId: UserId): RequestStatus<Unit> =
         mutate(groupId, "add-member:$groupId:$userId") {
             it.copy(
-                memberIds = (it.memberIds + userId).distinct(),
-                invites = it.invites + (userId to InviteStatus.ACCEPTED),
+                memberIds = it.memberIds - userId,
+                invites = it.invites + (userId to InviteStatus.PENDING),
             )
         }
 
     override suspend fun removeMember(groupId: GroupId, userId: UserId): RequestStatus<Unit> =
         mutate(groupId, "remove-member:$groupId:$userId") {
-            it.copy(memberIds = it.memberIds - userId)
+            it.copy(memberIds = it.memberIds - userId, invites = it.invites - userId)
         }
 
-    override suspend fun respondToInvite(groupId: GroupId, userId: UserId, accept: Boolean): RequestStatus<Unit> =
-        mutate(groupId, "invite:$groupId:$userId") {
-            val status = if (accept) InviteStatus.ACCEPTED else InviteStatus.DECLINED
+    override suspend fun leaveGroup(groupId: GroupId, userId: UserId): RequestStatus<Unit> =
+        removeMember(groupId, userId)
+
+    override suspend fun transferOwnership(groupId: GroupId, newOwnerId: UserId): RequestStatus<Group> {
+        val current = groups.value[groupId] ?: return RequestStatus.Failed("Group not found")
+        if (!current.memberIds.contains(newOwnerId)) return RequestStatus.Failed("new owner must be a member")
+        val updated = current.copy(ownerId = newOwnerId)
+        groups.update { it + (groupId to updated) }
+        queue.enqueue("transfer-ownership:$groupId") { sync.sync() }
+        return RequestStatus.Success(updated)
+    }
+
+    override suspend fun respondToInvite(groupId: GroupId, userId: UserId, accept: Boolean): RequestStatus<Unit> {
+        val current = groups.value[groupId] ?: return RequestStatus.Failed("Group not found")
+        if (current.invites[userId] != InviteStatus.PENDING) return RequestStatus.Failed("no pending invite")
+        val status = if (accept) InviteStatus.ACCEPTED else InviteStatus.DECLINED
+        return mutate(groupId, "invite:$groupId:$userId") {
             it.copy(
                 invites = it.invites + (userId to status),
                 memberIds = if (accept) (it.memberIds + userId).distinct() else it.memberIds - userId,
             )
         }
+    }
 
     override suspend fun updateGroup(
         groupId: GroupId,

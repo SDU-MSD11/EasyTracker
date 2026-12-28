@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -91,11 +93,29 @@ fun GroupDetailScreen(
     historyIsLoading: Boolean = false,
     historyError: String? = null,
     historyHasLoaded: Boolean = true,
+    onLeave: () -> Unit = {},
+    leaveResult: RequestStatus<Unit>? = null,
+    onDismissLeave: () -> Unit = {},
+    onTransfer: (String) -> Unit = {},
+    transferResult: RequestStatus<Unit>? = null,
+    onDismissTransfer: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    deleteResult: RequestStatus<Unit>? = null,
+    onDismissDelete: () -> Unit = {},
 ) {
     // Success stays on-screen — the members flow re-emits from the refreshed cache.
     // Clear the stale Success so it never replays; errors stay visible until dismissed.
     if (removeResult is RequestStatus.Success) {
         LaunchedEffect(removeResult) { onDismissRemoveResult() }
+    }
+    if (leaveResult is RequestStatus.Success) {
+        LaunchedEffect(leaveResult) { onDismissLeave() }
+    }
+    if (transferResult is RequestStatus.Success) {
+        LaunchedEffect(transferResult) { onDismissTransfer() }
+    }
+    if (deleteResult is RequestStatus.Success) {
+        LaunchedEffect(deleteResult) { onDismissDelete() }
     }
     ScreenScaffold(title = groupName ?: "Group", modifier = modifier, onBack = onBack) {
         when {
@@ -105,6 +125,7 @@ fun GroupDetailScreen(
             isLoading -> LoadingState("Loading group…")
             else -> GroupDetailContent(
                 groupId = groupId,
+                groupName = groupName,
                 members = members,
                 debts = debts,
                 isOwner = isOwner,
@@ -120,6 +141,15 @@ fun GroupDetailScreen(
                 historyError = historyError,
                 historyHasLoaded = historyHasLoaded,
                 onHistoryRetry = onRetry,
+                onLeave = onLeave,
+                leaveResult = leaveResult,
+                onDismissLeave = onDismissLeave,
+                onTransfer = onTransfer,
+                transferResult = transferResult,
+                onDismissTransfer = onDismissTransfer,
+                onDelete = onDelete,
+                deleteResult = deleteResult,
+                onDismissDelete = onDismissDelete,
             )
         }
     }
@@ -128,6 +158,7 @@ fun GroupDetailScreen(
 @Composable
 private fun GroupDetailContent(
     groupId: String,
+    groupName: String?,
     members: List<MemberUi>,
     debts: List<String>,
     isOwner: Boolean,
@@ -143,10 +174,26 @@ private fun GroupDetailContent(
     historyError: String? = null,
     historyHasLoaded: Boolean = true,
     onHistoryRetry: () -> Unit = {},
+    onLeave: () -> Unit = {},
+    leaveResult: RequestStatus<Unit>? = null,
+    onDismissLeave: () -> Unit = {},
+    onTransfer: (String) -> Unit = {},
+    transferResult: RequestStatus<Unit>? = null,
+    onDismissTransfer: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    deleteResult: RequestStatus<Unit>? = null,
+    onDismissDelete: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pendingRemove: MemberUi? by remember { mutableStateOf(null) }
+    var showLeave by remember { mutableStateOf(false) }
+    var showTransfer by remember { mutableStateOf(false) }
+    var showDelete by remember { mutableStateOf(false) }
+    var transferTarget: String? by remember { mutableStateOf(null) }
     val removing = removeResult is RequestStatus.Pending
+    val leaving = leaveResult is RequestStatus.Pending
+    val transferring = transferResult is RequestStatus.Pending
+    val deleting = deleteResult is RequestStatus.Pending
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         // Members card: owners see status chips + invite/remove; members see plain rows.
         SectionCard(title = "Members", modifier = Modifier.fillMaxWidth()) {
@@ -253,6 +300,60 @@ private fun GroupDetailContent(
             )
             if (isOwner) {
                 SecondaryButton("Edit group", onClick = { onEditGroup(groupId) })
+                SecondaryButton(
+                    "Transfer ownership",
+                    onClick = { transferTarget = null; showTransfer = true },
+                    enabled = !transferring,
+                )
+                // Repo message verbatim; dismiss clears the VM state.
+                if (transferResult is RequestStatus.Failed) {
+                    Text(
+                        transferResult.message ?: "Couldn't transfer ownership.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(
+                        onClick = onDismissTransfer,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Dismiss") }
+                }
+                Button(
+                    onClick = { showDelete = true },
+                    enabled = !deleting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text(if (deleting) "Deleting…" else "Delete group") }
+                if (deleteResult is RequestStatus.Failed) {
+                    Text(
+                        deleteResult.message ?: "Couldn't delete this group.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(
+                        onClick = onDismissDelete,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Dismiss") }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { showLeave = true },
+                    enabled = !leaving,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text(if (leaving) "Leaving…" else "Leave group") }
+                if (leaveResult is RequestStatus.Failed) {
+                    Text(
+                        leaveResult.message ?: "Couldn't leave this group.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(
+                        onClick = onDismissLeave,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Dismiss") }
+                }
             }
         }
         // History card: per-group payments + debts for owner/payer tracking.
@@ -311,6 +412,77 @@ private fun GroupDetailContent(
             dismissButton = {
                 TextButton(
                     onClick = { pendingRemove = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+    if (showLeave) {
+        AlertDialog(
+            onDismissRequest = { showLeave = false },
+            title = { Text("Leave ${groupName ?: "this group"}?") },
+            text = { Text("Your share will be re-split among remaining members.") },
+            confirmButton = {
+                TextButton(
+                    onClick = { onLeave(); showLeave = false },
+                    enabled = !leaving,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Leave") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showLeave = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+    if (showTransfer) {
+        AlertDialog(
+            onDismissRequest = { showTransfer = false },
+            title = { Text("Transfer ownership") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Pick the new owner. You stay on as a member.")
+                    MemberDropdown(
+                        label = "New owner",
+                        valueId = transferTarget.orEmpty(),
+                        options = members,
+                        enabled = members.isNotEmpty() && !transferring,
+                        onSelect = { transferTarget = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { transferTarget?.let(onTransfer); showTransfer = false },
+                    enabled = transferTarget != null && !transferring,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Transfer") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showTransfer = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+    if (showDelete) {
+        AlertDialog(
+            onDismissRequest = { showDelete = false },
+            title = { Text("Delete ${groupName ?: "this group"}?") },
+            text = { Text("This permanently deletes the group and its history. This can't be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = { onDelete(); showDelete = false },
+                    enabled = !deleting,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDelete = false },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("Cancel") }
             },

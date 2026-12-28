@@ -39,10 +39,16 @@ interface GroupRepository {
 
     suspend fun removeMember(groupId: GroupId, userId: UserId): RequestStatus<Unit>
 
+    /** Self-leave wrapper over the member self-delete route (non-owners only server-side). */
+    suspend fun leaveGroup(groupId: GroupId, userId: UserId): RequestStatus<Unit>
+
     suspend fun respondToInvite(groupId: GroupId, userId: UserId, accept: Boolean): RequestStatus<Unit>
 
     /** PATCH /api/groups/:id (owner only); null fields are left unchanged. */
     suspend fun updateGroup(groupId: GroupId, name: String?, description: String?): RequestStatus<Group>
 
     suspend fun deleteGroup(groupId: GroupId): RequestStatus<Unit>
+
+    /** POST /api/groups/:id/transfer (owner only); new owner must be an ACCEPTED member. */
+    suspend fun transferOwnership(groupId: GroupId, newOwnerId: UserId): RequestStatus<Group>
 }

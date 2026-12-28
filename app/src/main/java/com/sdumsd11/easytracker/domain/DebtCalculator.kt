@@ -81,4 +81,44 @@ object DebtCalculator {
             totalCents = expenses.sumOf { it.amountCents },
         )
     }
+
+    /**
+     * Display-only summary over [activeMemberIds] (post kick/leave): each expense is
+     * re-split among `splitAmong ∩ active`, expenses left with no active split are
+     * dropped, then [calculateBalances]/[minimizeSettlements] run and departed ids
+     * are removed. A non-zero residual (departed creditor/debtor) is spread evenly
+     * over the remaining non-zero nets — remainder cents to the earliest sorted ids —
+     * so the shown nets sum to zero. [DebtSummary.totalCents] covers only the
+     * expenses that still touch an active member. Ordering is deterministic.
+     */
+    fun summarizeForActiveMembers(expenses: List<Expense>, activeMemberIds: Collection<UserId>): DebtSummary {
+        val active = activeMemberIds.toSet()
+        val scoped = expenses.mapNotNull { e ->
+            val split = e.splitAmong.filter { it in active }
+            if (split.isEmpty()) null else e.copy(splitAmong = split)
+        }
+        val nets = calculateBalances(scoped).filterKeys { it in active }.toMutableMap()
+        val residual = -nets.values.sum()
+        if (residual != 0L && nets.isNotEmpty()) {
+            val ids = nets.keys.sorted()
+            val base = residual / ids.size
+            var left = residual % ids.size
+            val step = if (left > 0L) 1L else -1L
+            for (id in ids) {
+                var add = base
+                if (left != 0L) {
+                    add += step
+                    left -= step
+                }
+                nets[id] = (nets[id] ?: 0L) + add
+            }
+        }
+        val settled = nets.filterValues { it != 0L }
+        return DebtSummary(
+            balances = settled.map { (id, net) -> Balance(id, net) }
+                .sortedByDescending { it.netCents },
+            settlements = minimizeSettlements(settled),
+            totalCents = scoped.sumOf { it.amountCents },
+        )
+    }
 }
