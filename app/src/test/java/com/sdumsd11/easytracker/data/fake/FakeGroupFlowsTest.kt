@@ -46,7 +46,9 @@ class FakeGroupFlowsTest {
         assertTrue(r.createGroup("  ", "", "o", emptyList()) is RequestStatus.Failed)
         val g = (r.createGroup("  Trip  ", "d", "o", listOf("m")) as RequestStatus.Success<Group>).data
         assertEquals("Trip", g.name)
-        assertTrue(g.memberIds.containsAll(listOf("o", "m")))
+        assertEquals(listOf("o"), g.memberIds)
+        assertEquals(InviteStatus.ACCEPTED, g.invites["o"])
+        assertEquals(InviteStatus.PENDING, g.invites["m"])
     }
 
     @Test
@@ -54,6 +56,10 @@ class FakeGroupFlowsTest {
         val r = repo()
         val g = (r.createGroup("G", "", "o", emptyList()) as RequestStatus.Success<Group>).data
         assertTrue(r.addMember(g.id, "n@x.y") is RequestStatus.Success)
+        val pending = group(r, g.id)
+        assertTrue(!pending.memberIds.contains("n@x.y"))
+        assertEquals(InviteStatus.PENDING, pending.invites["n@x.y"])
+        assertTrue(r.respondToInvite(g.id, "n@x.y", true) is RequestStatus.Success)
         val after = group(r, g.id)
         assertTrue(after.memberIds.contains("n@x.y"))
         assertEquals(InviteStatus.ACCEPTED, after.invites["n@x.y"])
@@ -63,13 +69,42 @@ class FakeGroupFlowsTest {
     @Test
     fun `respondToInvite accept and decline`() = runBlocking {
         val r = repo()
-        val g = (r.createGroup("G", "", "o", emptyList()) as RequestStatus.Success<Group>).data
-        assertTrue(r.respondToInvite(g.id, "i", true) is RequestStatus.Success)
-        assertTrue(group(r, g.id).memberIds.contains("i"))
-        assertTrue(r.respondToInvite(g.id, "i", false) is RequestStatus.Success)
+        val g = (r.createGroup("G", "", "o", listOf("a", "d")) as RequestStatus.Success<Group>).data
+        assertTrue(r.respondToInvite(g.id, "z", true) is RequestStatus.Failed)
+        assertTrue(r.respondToInvite(g.id, "a", true) is RequestStatus.Success)
+        val accepted = group(r, g.id)
+        assertTrue(accepted.memberIds.contains("a"))
+        assertEquals(InviteStatus.ACCEPTED, accepted.invites["a"])
+        assertTrue(r.respondToInvite(g.id, "a", false) is RequestStatus.Failed)
+        assertTrue(r.respondToInvite(g.id, "d", false) is RequestStatus.Success)
         val after = group(r, g.id)
-        assertTrue(!after.memberIds.contains("i"))
-        assertEquals(InviteStatus.DECLINED, after.invites["i"])
+        assertTrue(!after.memberIds.contains("d"))
+        assertEquals(InviteStatus.DECLINED, after.invites["d"])
+    }
+
+    @Test
+    fun `leaveGroup removes member`() = runBlocking {
+        val r = repo()
+        val g = (r.createGroup("G", "", "o", emptyList()) as RequestStatus.Success<Group>).data
+        assertTrue(r.addMember(g.id, "m") is RequestStatus.Success)
+        assertTrue(r.respondToInvite(g.id, "m", true) is RequestStatus.Success)
+        assertTrue(r.leaveGroup(g.id, "m") is RequestStatus.Success)
+        val after = group(r, g.id)
+        assertTrue(!after.memberIds.contains("m"))
+        assertTrue(!after.invites.containsKey("m"))
+    }
+
+    @Test
+    fun `transferOwnership moves owner to accepted member and rejects non-member`() = runBlocking {
+        val r = repo()
+        val g = (r.createGroup("G", "", "o", listOf("m")) as RequestStatus.Success<Group>).data
+        assertTrue(r.transferOwnership(g.id, "m") is RequestStatus.Failed)
+        assertTrue(r.transferOwnership(g.id, "stranger") is RequestStatus.Failed)
+        assertTrue(r.respondToInvite(g.id, "m", true) is RequestStatus.Success)
+        val moved = (r.transferOwnership(g.id, "m") as RequestStatus.Success<Group>).data
+        assertEquals("m", moved.ownerId)
+        assertTrue(moved.memberIds.containsAll(listOf("o", "m")))
+        assertEquals(InviteStatus.ACCEPTED, moved.invites["m"])
     }
 
     @Test

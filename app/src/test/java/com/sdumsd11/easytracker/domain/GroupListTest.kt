@@ -48,10 +48,18 @@ class GroupListTest {
     }
 
     @Test
-    fun `joined is member, free is invited-only`() {
-        val split = splitGroups(groupNets(listOf(joined, invited), emptyList(), me), me)
+    fun `pending invites are excluded from free`() {
+        val discoverable = Group(
+            id = "g3",
+            name = "Open",
+            ownerId = other,
+            memberIds = listOf(other),
+        )
+        val split = splitGroups(groupNets(listOf(joined, invited, discoverable), emptyList(), me), me)
         assertEquals(listOf("g1"), split.joined.map { it.group.id })
-        assertEquals(listOf("g2"), split.free.map { it.group.id })
+        // g2 is a pending invite (invites slice owns it); only g3 is Free.
+        assertEquals(listOf("g3"), split.free.map { it.group.id })
+        assertEquals(listOf("g2"), pendingInvites(listOf(joined, invited, discoverable), me).map(Group::id))
     }
 
     @Test

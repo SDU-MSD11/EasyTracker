@@ -12,6 +12,7 @@ import com.sdumsd11.easytracker.data.remote.GroupDto
 import com.sdumsd11.easytracker.data.remote.MemberDto
 import com.sdumsd11.easytracker.data.remote.InviteRespondRequest
 import com.sdumsd11.easytracker.data.remote.PatchGroupRequest
+import com.sdumsd11.easytracker.data.remote.TransferRequest
 import com.sdumsd11.easytracker.data.remote.toDomain
 import com.sdumsd11.easytracker.di.IoDispatcher
 import com.sdumsd11.easytracker.domain.model.Group
@@ -104,10 +105,11 @@ class ApiGroupRepository @Inject constructor(
         val email = emailOf(userId) ?: return@withContext RequestStatus.Failed("No email for member")
         when (val r = safeApiCall(clear401) { api.addMember(groupId, AddMemberRequest(email)) }) {
             is RequestStatus.Success -> {
-                // Direct-add contract: POST returns updated group with new ACCEPTED
-                // member; cache it immediately so inviter sees member without refetch.
-                // dto.members carries the new member's name/email, so the User row
-                // lands too — displayName() resolves instantly.
+                // Invite contract: POST returns updated group with the new PENDING
+                // invite; cache it as-is (invites+PENDING, memberIds untouched) so
+                // the invitee discovers it without refetch.
+                // dto.members carries ACCEPTED members' name/email, so User rows
+                // land too — displayName() resolves instantly.
                 groups.upsert(r.data.toDomain().toEntity())
                 cacheMembers(r.data)
                 RequestStatus.Success(Unit)
@@ -134,6 +136,23 @@ class ApiGroupRepository @Inject constructor(
             is RequestStatus.Pending -> r
         }
     }
+
+    override suspend fun leaveGroup(groupId: GroupId, userId: UserId): RequestStatus<Unit> =
+        removeMember(groupId, userId)
+
+    override suspend fun transferOwnership(groupId: GroupId, newOwnerId: UserId): RequestStatus<Group> =
+        withContext(io) {
+            when (val r = safeApiCall(clear401) { api.transferOwnership(groupId, TransferRequest(newOwnerId)) }) {
+                is RequestStatus.Success -> {
+                    val group = r.data.toDomain()
+                    groups.upsert(group.toEntity())
+                    cacheMembers(r.data)
+                    RequestStatus.Success(group)
+                }
+                is RequestStatus.Failed -> r
+                is RequestStatus.Pending -> r
+            }
+        }
 
     override suspend fun respondToInvite(groupId: GroupId, userId: UserId, accept: Boolean): RequestStatus<Unit> =
         withContext(io) {

@@ -43,6 +43,8 @@ data class AddMemberRequest(val email: String)
 
 data class InviteRespondRequest(val accept: Boolean)
 
+data class TransferRequest(val newOwnerId: String)
+
 data class ExpenseDto(
     val id: String,
     val groupId: String,

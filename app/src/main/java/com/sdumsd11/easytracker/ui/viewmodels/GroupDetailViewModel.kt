@@ -39,9 +39,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -74,7 +74,7 @@ class GroupDetailViewModel @Inject constructor(
     private val groups: GroupRepository,
     private val expenses: ExpenseRepository,
     users: UserRepository,
-    prefs: UserPreferences,
+    private val prefs: UserPreferences,
     @param:IoDispatcher private val io: CoroutineDispatcher,
 ) : BaseViewModel() {
 
@@ -126,14 +126,25 @@ class GroupDetailViewModel @Inject constructor(
     private val expensesStatus: Flow<RequestStatus<List<Expense>>> = retryTick
         .flatMapLatest { expenses.observeExpenses(groupId) }
 
-    val summary: StateFlow<RequestStatus<DebtSummary>> = expensesStatus
-        .map { status ->
-            when (status) {
-                is RequestStatus.Success -> RequestStatus.Success(DebtCalculator.summarize(status.data))
-                is RequestStatus.Pending -> RequestStatus.Pending
-                is RequestStatus.Failed -> RequestStatus.Failed(status.message, status.retryable)
+    /**
+     * Display-only summary over active members ([Group.memberIds]): kicked/left
+     * members vanish from splits via [DebtCalculator.summarizeForActiveMembers],
+     * so the shown debts always settle among who is still in the group.
+     * Unknown group (not yet loaded) falls back to the plain [DebtCalculator.summarize].
+     */
+    val summary: StateFlow<RequestStatus<DebtSummary>> = combine(expensesStatus, group) { status, g ->
+        when (status) {
+            is RequestStatus.Success -> {
+                val active = (g as? RequestStatus.Success)?.data?.memberIds
+                RequestStatus.Success(
+                    if (active == null) DebtCalculator.summarize(status.data)
+                    else DebtCalculator.summarizeForActiveMembers(status.data, active),
+                )
             }
+            is RequestStatus.Pending -> RequestStatus.Pending
+            is RequestStatus.Failed -> RequestStatus.Failed(status.message, status.retryable)
         }
+    }
         .flowOn(io)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RequestStatus.Pending)
 
@@ -282,6 +293,92 @@ class GroupDetailViewModel @Inject constructor(
 
     fun clearSaveResult() {
         _saveResult.value = null
+    }
+
+    /**
+     * Non-owner self-leave (member self-delete route via repo). Owners are rejected —
+     * transfer ownership or delete first. Null while idle; [group]/[members] re-emit.
+     */
+    private val _leaveResult = MutableStateFlow<RequestStatus<Unit>?>(null)
+    val leaveResult: StateFlow<RequestStatus<Unit>?> = _leaveResult.asStateFlow()
+
+    fun leaveGroup() =
+        viewModelScope.launch(io) {
+            _leaveResult.value = RequestStatus.Pending
+            _leaveResult.value = runRequest {
+                val me = prefs.profile.first()?.id
+                    ?: throw IllegalStateException("Not logged in.")
+                val grp = (group.value as? RequestStatus.Success)?.data
+                    ?: throw IllegalStateException("Group not loaded.")
+                require(grp.ownerId != me) { "Owners can't leave: transfer ownership or delete the group first." }
+                when (val r = groups.leaveGroup(groupId, me)) {
+                    is RequestStatus.Success -> Unit
+                    is RequestStatus.Failed -> throw IllegalStateException(r.message ?: "Leave failed.")
+                    is RequestStatus.Pending -> throw IllegalStateException("Leave pending.")
+                }
+            }
+        }
+
+    fun clearLeaveResult() {
+        _leaveResult.value = null
+    }
+
+    /**
+     * Owner-only ownership transfer (POST groups/:id/transfer via repo — the repo
+     * method lands with api-integration; ApiService.transferOwnership already
+     * exists). Null while idle; [group]/[members] re-emit from the updated cache.
+     */
+    private val _transferResult = MutableStateFlow<RequestStatus<Unit>?>(null)
+    val transferResult: StateFlow<RequestStatus<Unit>?> = _transferResult.asStateFlow()
+
+    fun transferOwnership(newOwnerId: String) =
+        viewModelScope.launch(io) {
+            _transferResult.value = RequestStatus.Pending
+            _transferResult.value = runRequest {
+                val me = prefs.profile.first()?.id
+                    ?: throw IllegalStateException("Not logged in.")
+                val grp = (group.value as? RequestStatus.Success)?.data
+                    ?: throw IllegalStateException("Group not loaded.")
+                require(grp.ownerId == me) { "Only the owner can transfer ownership." }
+                require(newOwnerId.isNotBlank()) { "Select a member to transfer ownership to." }
+                when (val r = groups.transferOwnership(groupId, newOwnerId)) {
+                    is RequestStatus.Success -> Unit
+                    is RequestStatus.Failed -> throw IllegalStateException(r.message ?: "Transfer failed.")
+                    is RequestStatus.Pending -> throw IllegalStateException("Transfer pending.")
+                }
+            }
+        }
+
+    fun clearTransferResult() {
+        _transferResult.value = null
+    }
+
+    /**
+     * Owner-only delete (DELETE /api/groups/:id via repo). Null while idle.
+     * Non-owners are rejected — they can only leave.
+     */
+    private val _deleteResult = MutableStateFlow<RequestStatus<Unit>?>(null)
+    val deleteResult: StateFlow<RequestStatus<Unit>?> = _deleteResult.asStateFlow()
+
+    fun deleteGroup() =
+        viewModelScope.launch(io) {
+            _deleteResult.value = RequestStatus.Pending
+            _deleteResult.value = runRequest {
+                val me = prefs.profile.first()?.id
+                    ?: throw IllegalStateException("Not logged in.")
+                val grp = (group.value as? RequestStatus.Success)?.data
+                    ?: throw IllegalStateException("Group not loaded.")
+                require(grp.ownerId == me) { "Only the owner can delete this group." }
+                when (val r = groups.deleteGroup(groupId)) {
+                    is RequestStatus.Success -> Unit
+                    is RequestStatus.Failed -> throw IllegalStateException(r.message ?: "Delete failed.")
+                    is RequestStatus.Pending -> throw IllegalStateException("Delete pending.")
+                }
+            }
+        }
+
+    fun clearDeleteResult() {
+        _deleteResult.value = null
     }
 }
 

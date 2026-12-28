@@ -10,6 +10,7 @@ import com.sdumsd11.easytracker.di.IoDispatcher
 import com.sdumsd11.easytracker.domain.GroupWithNet
 import com.sdumsd11.easytracker.domain.groupNets
 import com.sdumsd11.easytracker.domain.model.Group
+import com.sdumsd11.easytracker.domain.pendingInvites
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -97,6 +98,17 @@ class GroupsViewModel @Inject constructor(
     private val _refreshedOnce = MutableStateFlow(false)
     val refreshedOnce: StateFlow<Boolean> = _refreshedOnce.asStateFlow()
 
+    /** Pending invites for the session user (invites[me]==PENDING). Failures pass through. */
+    val invites: StateFlow<RequestStatus<List<Group>>> =
+        combine(groupsState, prefs.profile) { g, me ->
+            when (g) {
+                is RequestStatus.Success -> RequestStatus.Success(pendingInvites(g.data, me?.id.orEmpty()))
+                is RequestStatus.Failed -> RequestStatus.Failed(g.message, g.retryable)
+                is RequestStatus.Pending -> RequestStatus.Pending
+            }
+        }.flowOn(io)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RequestStatus.Pending)
+
     /** One-shot permission prompt state; true once the rationale was answered. Eagerly
      * subscribed so a dismissed prompt stays dismissed on re-entry (no one-frame flash). */
     val notificationPromptSeen: StateFlow<Boolean> = prefs.notificationPromptSeen
@@ -160,6 +172,28 @@ class GroupsViewModel @Inject constructor(
 
     fun clearCreateResult() {
         _createResult.value = null
+    }
+
+    /** Accept/decline an invite (respond endpoint via repo). Null while idle. */
+    private val _inviteRespondResult = MutableStateFlow<RequestStatus<Unit>?>(null)
+    val inviteRespondResult: StateFlow<RequestStatus<Unit>?> = _inviteRespondResult.asStateFlow()
+
+    fun respondToInvite(groupId: String, accept: Boolean) =
+        viewModelScope.launch(io) {
+            _inviteRespondResult.value = RequestStatus.Pending
+            _inviteRespondResult.value = runRequest {
+                val me = prefs.profile.first()?.id
+                    ?: throw IllegalStateException("Not logged in.")
+                when (val r = groups.respondToInvite(groupId, me, accept)) {
+                    is RequestStatus.Success -> Unit
+                    is RequestStatus.Failed -> throw IllegalStateException(r.message ?: "Invite response failed.")
+                    is RequestStatus.Pending -> throw IllegalStateException("Invite response pending.")
+                }
+            }
+        }
+
+    fun clearInviteRespondResult() {
+        _inviteRespondResult.value = null
     }
 
     /** Toolbar refresh: explicit pass (repo single-flighted, bypasses the 5s throttle). */

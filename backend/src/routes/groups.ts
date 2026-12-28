@@ -9,6 +9,7 @@ groupsRouter.use(requireAuth);
 const createGroup = z.object({ name: z.string().min(1), description: z.string().default(""), memberEmails: z.array(z.string().email()).default([]) });
 const patchGroup = z.object({ name: z.string().min(1).optional(), description: z.string().optional() }).strict();
 const addMember = z.object({ email: z.string().email() });
+const transfer = z.object({ newOwnerId: z.string().uuid() });
 const respond = z.object({ accept: z.boolean() });
 const createExpense = z.object({
   payerId: z.string().uuid().optional(),
@@ -41,6 +42,11 @@ async function groupJson(gid: string) {
   };
 }
 const needMember = async (gid: string, uid: string) => (await statusOf(gid, uid)) === "ACCEPTED";
+// Invitees can discover/peek groups they are invited to; writes still need ACCEPTED.
+const canView = async (gid: string, uid: string) => {
+  const s = await statusOf(gid, uid);
+  return s === "ACCEPTED" || s === "PENDING";
+};
 const expJson = (r: any) => ({
   id: r.id, groupId: r.group_id, payerId: r.payer_id, amountCents: Number(r.amount_cents),
   description: r.description, splitAmong: r.split_among ?? [], receiptUri: r.receipt_uri ?? null, createdAt: r.created_at,
@@ -56,7 +62,8 @@ const payJson = (r: any) => ({
 });
 
 groupsRouter.get("/groups", async (req: AuthedRequest, res) => {
-  const r = await q("SELECT g.* FROM groups g JOIN group_members m ON m.group_id=g.id WHERE m.user_id=$1 AND m.status='ACCEPTED' ORDER BY g.created_at DESC", [req.user!.id]);
+  // Invitees (PENDING) see the group so they can discover/respond to invites.
+  const r = await q("SELECT g.* FROM groups g JOIN group_members m ON m.group_id=g.id WHERE m.user_id=$1 AND m.status IN ('PENDING','ACCEPTED') ORDER BY g.created_at DESC", [req.user!.id]);
   const out = [];
   for (const g of r.rows) out.push(await groupJson(g.id));
   res.json(out);
@@ -84,7 +91,7 @@ groupsRouter.post("/groups", async (req: AuthedRequest, res) => {
     const g = (await client.query("INSERT INTO groups(name,description,owner_id) VALUES($1,$2,$3) RETURNING id", [p.data.name, p.data.description, uid])).rows[0];
     await client.query("INSERT INTO group_members(group_id,user_id,status) VALUES($1,$2,'ACCEPTED')", [g.id, uid]);
     for (const mid of memberIds) {
-      await client.query("INSERT INTO group_members(group_id,user_id,status) VALUES($1,$2,'ACCEPTED') ON CONFLICT(group_id,user_id) DO UPDATE SET status='ACCEPTED'", [g.id, mid]);
+      await client.query("INSERT INTO group_members(group_id,user_id,status) VALUES($1,$2,'PENDING') ON CONFLICT(group_id,user_id) DO UPDATE SET status = CASE WHEN group_members.status='ACCEPTED' THEN 'ACCEPTED' ELSE 'PENDING' END", [g.id, mid]);
     }
     await client.query("COMMIT");
     res.status(201).json(await groupJson(g.id));
@@ -98,7 +105,7 @@ groupsRouter.post("/groups", async (req: AuthedRequest, res) => {
 });
 
 groupsRouter.get("/groups/:id", async (req: AuthedRequest, res) => {
-  if (!await needMember(req.params.id, req.user!.id)) return res.status(404).json({ error: "not found" });
+  if (!await canView(req.params.id, req.user!.id)) return res.status(404).json({ error: "not found" });
   res.json(await groupJson(req.params.id));
 });
 
@@ -124,8 +131,17 @@ groupsRouter.post("/groups/:id/members", async (req: AuthedRequest, res) => {
   if (!await isOwner(req.params.id, req.user!.id)) return res.status(403).json({ error: "owner only" });
   const u = (await q("SELECT id FROM users WHERE email=$1", [p.data.email.toLowerCase()])).rows[0];
   if (!u) return res.status(404).json({ error: "user not found" });
-  await q("INSERT INTO group_members(group_id,user_id,status) VALUES($1,$2,'ACCEPTED') ON CONFLICT(group_id,user_id) DO UPDATE SET status='ACCEPTED'", [req.params.id, u.id]);
+  await q("INSERT INTO group_members(group_id,user_id,status) VALUES($1,$2,'PENDING') ON CONFLICT(group_id,user_id) DO UPDATE SET status = CASE WHEN group_members.status='ACCEPTED' THEN 'ACCEPTED' ELSE 'PENDING' END", [req.params.id, u.id]);
   res.status(201).json(await groupJson(req.params.id));
+});
+
+groupsRouter.post("/groups/:id/transfer", async (req: AuthedRequest, res) => {
+  const p = transfer.safeParse(req.body);
+  if (!p.success) return res.status(400).json({ error: "invalid body" });
+  if (!await isOwner(req.params.id, req.user!.id)) return res.status(403).json({ error: "owner only" });
+  if (!await needMember(req.params.id, p.data.newOwnerId)) return res.status(400).json({ error: "new owner must be a member" });
+  await q("UPDATE groups SET owner_id=$1 WHERE id=$2", [p.data.newOwnerId, req.params.id]);
+  res.json(await groupJson(req.params.id));
 });
 
 groupsRouter.delete("/groups/:id/members/:userId", async (req: AuthedRequest, res) => {

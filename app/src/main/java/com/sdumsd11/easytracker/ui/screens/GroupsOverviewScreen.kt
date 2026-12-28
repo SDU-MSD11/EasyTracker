@@ -15,6 +15,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import com.sdumsd11.easytracker.ui.components.EasyCard
 import com.sdumsd11.easytracker.ui.components.EmptyState
 import com.sdumsd11.easytracker.ui.components.ErrorState
 import com.sdumsd11.easytracker.ui.components.LoadingState
+import com.sdumsd11.easytracker.ui.components.SectionCard
 import com.sdumsd11.easytracker.ui.theme.EasyTrackerTheme
 
 /** Card-level summary; balances in minor units (positive = owed to you). */
@@ -68,6 +70,11 @@ fun GroupsOverviewScreen(
     settledGroups: List<GroupSummary>? = null,
     onRefresh: () -> Unit = {},
     hasLoaded: Boolean = true,
+    invites: List<GroupSummary> = emptyList(),
+    onAcceptInvite: (String) -> Unit = {},
+    onDeclineInvite: (String) -> Unit = {},
+    inviteError: String? = null,
+    inviteBusy: Boolean = false,
     topBanner: @Composable ColumnScope.() -> Unit = {},
 ) {
     var internalTab by remember { mutableIntStateOf(0) }
@@ -111,6 +118,13 @@ fun GroupsOverviewScreen(
         scrollable = false,
     ) {
         topBanner()
+        InvitesSection(
+            invites = invites,
+            onAcceptInvite = onAcceptInvite,
+            onDeclineInvite = onDeclineInvite,
+            inviteError = inviteError,
+            inviteBusy = inviteBusy,
+        )
         PrimaryTabRow(selectedTabIndex = tab, modifier = Modifier.fillMaxWidth()) {
             Tab(selected = tab == 0, onClick = { select(0) }, text = { Text("Joined") })
             Tab(selected = tab == 1, onClick = { select(1) }, text = { Text("Settled up") })
@@ -137,6 +151,51 @@ fun GroupsOverviewScreen(
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 items(shown, key = { it.id }) { group ->
                     GroupCard(group.name, group.balanceCents, onOpen = { onGroupClick(group.id) })
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Pending invites sit ABOVE the Joined/Settled tabs (never the Free tab slice):
+ * hidden entirely when there is nothing pending and no error to show.
+ */
+@Composable
+private fun InvitesSection(
+    invites: List<GroupSummary>,
+    onAcceptInvite: (String) -> Unit,
+    onDeclineInvite: (String) -> Unit,
+    inviteError: String?,
+    inviteBusy: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (invites.isEmpty() && inviteError == null) return
+    SectionCard(title = "Invites", modifier = modifier.fillMaxWidth()) {
+        // Repo message verbatim.
+        inviteError?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        invites.forEach { invite ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(invite.name, style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = { onAcceptInvite(invite.id) },
+                        enabled = !inviteBusy,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            .semantics { contentDescription = "Accept invite to ${invite.name}" },
+                    ) { Text("Accept") }
+                    OutlinedButton(
+                        onClick = { onDeclineInvite(invite.id) },
+                        enabled = !inviteBusy,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            .semantics { contentDescription = "Decline invite to ${invite.name}" },
+                    ) { Text("Decline") }
                 }
             }
         }
@@ -198,4 +257,20 @@ private fun GroupsOverviewPreview() {
 @Composable
 private fun GroupsOverviewEmptyPreview() {
     EasyTrackerTheme { GroupsOverviewScreen(onGroupClick = {}, onCreateGroup = {}) }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun GroupsOverviewInvitesPreview() {
+    EasyTrackerTheme {
+        GroupsOverviewScreen(
+            onGroupClick = {},
+            onCreateGroup = {},
+            groups = listOf(GroupSummary("flatmates", "Flatmates", 1250)),
+            invites = listOf(
+                GroupSummary("trip", "Summer trip", 0),
+                GroupSummary("board-games", "Board games", 0),
+            ),
+        )
+    }
 }

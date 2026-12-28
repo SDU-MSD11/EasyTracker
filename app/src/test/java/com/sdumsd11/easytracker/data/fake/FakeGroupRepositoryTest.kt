@@ -2,6 +2,7 @@ package com.sdumsd11.easytracker.data.fake
 
 import com.sdumsd11.easytracker.core.RequestStatus
 import com.sdumsd11.easytracker.domain.model.Group
+import com.sdumsd11.easytracker.domain.model.InviteStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,7 +59,8 @@ class FakeGroupRepositoryTest {
         val after = r.observeGroup(created.id).first { it is RequestStatus.Success }
             as RequestStatus.Success
         assertFalse(after.data!!.memberIds.contains("m1"))
-        assertTrue(after.data.memberIds.contains("m2"))
+        assertFalse(after.data.invites.containsKey("m1"))
+        assertEquals(InviteStatus.PENDING, after.data.invites["m2"])
         // Unknown group id fails gracefully (no crash); unknown member is idempotent success.
         assertTrue(r.removeMember("missing", "m2") is RequestStatus.Failed)
         assertTrue(r.removeMember(created.id, "ghost") is RequestStatus.Success)

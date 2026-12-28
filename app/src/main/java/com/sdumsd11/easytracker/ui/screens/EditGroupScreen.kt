@@ -26,6 +26,9 @@ import com.sdumsd11.easytracker.ui.theme.EasyTrackerTheme
  * Owner-gated rename + invite entry. The name field edits the real group name
  * ([groupName] from GroupDetailViewModel.group, never the group id); save goes
  * through GroupRepository.updateGroup via [onSave]. Non-owners see a locked note.
+ *
+ * Transfer of ownership, leave, and delete live on GroupDetailScreen only (Detail-only
+ * by choice) — this screen stays rename + invite to stay compact.
  */
 @Composable
 fun EditGroupScreen(
